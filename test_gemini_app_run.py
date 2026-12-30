@@ -5,7 +5,7 @@ gemini-app-run 后台派发与父目录匹配单元测试。
 """
 
 import base64
-import fcntl
+import platform_compat
 import importlib.machinery
 import importlib.util
 import json
@@ -22,6 +22,9 @@ from pathlib import Path
 
 WORK_DIR = Path(__file__).resolve().parent
 CLI_BIN = WORK_DIR / "gemini-app-run"
+
+def _cli_cmd(*args):
+    return platform_compat.build_exec_cmd(CLI_BIN, list(args))
 HELPER_SRC = WORK_DIR / "ax_helper.swift"
 HELPER_BIN = WORK_DIR / "gemini-ax-helper"
 
@@ -45,7 +48,7 @@ def best_root(target):
         rc = canon(r)
         if rc in ("/", "/Users", "/tmp", "/private/tmp"):
             continue
-        if tc == rc or tc.startswith(rc + "/"):
+        if tc == rc or tc.startswith(rc + os.sep):
             if len(rc) > len(best):
                 best = rc
     return best
@@ -673,11 +676,12 @@ function run(argv) {
 '''
         res = subprocess.run(
             ["osascript", "-l", "JavaScript", "-e", jxa, "--", *[str(p) for p in paths]],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         raw_map = json.loads(res.stdout)
         return {k: base64.b64decode(v) for k, v in raw_map.items()}
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_resolve_mount_with_test_plist(self):
         """原生编译后的 gemini-ax-helper resolve-mount 正确解析最深父目录、精确匹配与未连接拒绝。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -701,7 +705,7 @@ function run(argv) {
         # 1) 命中更深父目录 deeper_a（优先于 parent_a）
         p1 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env, capture_output=True, text=True, check=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d1 = json.loads(p1.stdout.strip())
         self.assertEqual(d1["folder_mode"], "parent")
@@ -710,7 +714,7 @@ function run(argv) {
         # 2) 精确匹配 deeper_a
         p2 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.deeper_a)],
-            env=env, capture_output=True, text=True, check=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d2 = json.loads(p2.stdout.strip())
         self.assertEqual(d2["folder_mode"], "exact")
@@ -719,12 +723,13 @@ function run(argv) {
         # 3) 根目录与 /Users 被安全护栏忽略，未连接目录返回 unconnected
         p3 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.unconnected)],
-            env=env, capture_output=True, text=True, check=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d3 = json.loads(p3.stdout.strip())
         self.assertEqual(d3["folder_mode"], "unconnected")
         self.assertEqual(d3["mount_dir"], "")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_multi_account_active_user_isolation(self):
         """多账号 plist 下按 account_config 的 active_user_alias 精确读取当前账号书签，不串读其他账号目录。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -752,7 +757,7 @@ function run(argv) {
         env_u3 = dict(base_env, GEMINI_APP_RUN_ACCOUNT_CONFIG=str(cfg_user3))
         r1 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env_u3, capture_output=True, text=True, check=True,
+            env=env_u3, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d1 = json.loads(r1.stdout.strip())
         self.assertEqual(d1["active_user_alias"], "user3")
@@ -762,7 +767,7 @@ function run(argv) {
 
         r2 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.unconnected)],
-            env=env_u3, capture_output=True, text=True, check=True,
+            env=env_u3, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d2 = json.loads(r2.stdout.strip())
         self.assertEqual(d2["active_user_alias"], "user3")
@@ -774,7 +779,7 @@ function run(argv) {
         env_u1 = dict(base_env, GEMINI_APP_RUN_ACCOUNT_CONFIG=str(cfg_user1))
         r3 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env_u1, capture_output=True, text=True, check=True,
+            env=env_u1, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d3 = json.loads(r3.stdout.strip())
         self.assertEqual(d3["active_user_alias"], "user1")
@@ -785,13 +790,14 @@ function run(argv) {
         env_override = dict(env_u3, GEMINI_APP_RUN_USER_ALIAS="user2")
         r4 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env_override, capture_output=True, text=True, check=True,
+            env=env_override, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d4 = json.loads(r4.stdout.strip())
         self.assertEqual(d4["active_user_alias"], "user2")
         self.assertEqual(d4["folder_mode"], "parent")
         self.assertEqual(d4["mount_dir"], str(self.deeper_a))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_multi_account_fallback_without_account_config(self):
         """account_config 缺失、损坏或未指定时，回退扫描 plist 中所有 *_connected_folders_bookmarks 键。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -811,7 +817,7 @@ function run(argv) {
         # 1) 仅设 GEMINI_APP_RUN_PLIST（未指定 account_config）：不读宿主机真实 account_config，直接回退扫描
         r1 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=base_env, capture_output=True, text=True, check=True,
+            env=base_env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d1 = json.loads(r1.stdout.strip())
         self.assertNotIn("active_user_alias", d1)
@@ -822,7 +828,7 @@ function run(argv) {
         env_missing = dict(base_env, GEMINI_APP_RUN_ACCOUNT_CONFIG=str(self.root / "does_not_exist"))
         r2 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env_missing, capture_output=True, text=True, check=True,
+            env=env_missing, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d2 = json.loads(r2.stdout.strip())
         self.assertEqual(d2["folder_mode"], "parent")
@@ -834,12 +840,13 @@ function run(argv) {
         env_corrupt = dict(base_env, GEMINI_APP_RUN_ACCOUNT_CONFIG=str(bad_cfg))
         r3 = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env_corrupt, capture_output=True, text=True, check=True,
+            env=env_corrupt, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d3 = json.loads(r3.stdout.strip())
         self.assertEqual(d3["folder_mode"], "parent")
         self.assertEqual(d3["mount_dir"], str(self.parent_a))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_account_config_protobuf_wire_types(self):
         """account_config 解析器兼容 varint/fixed64/fixed32 未知字段以及重复 field 4（last-one-wins）。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -869,7 +876,7 @@ function run(argv) {
         env.pop("GEMINI_APP_RUN_USER_ALIAS", None)
         r = subprocess.run(
             [str(HELPER_BIN), "resolve-mount", "--dir", str(self.child_a)],
-            env=env, capture_output=True, text=True, check=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         )
         d = json.loads(r.stdout.strip())
         self.assertEqual(d["active_user_alias"], "user3")
@@ -880,16 +887,16 @@ function run(argv) {
         """命中预连父目录时，prompt 携带子目录相对路径与工作目录范围，且 foreground_sec=0。"""
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
         self.assertEqual(len(logs), 1)
         rec = logs[0]
         self.assertEqual(rec["mount_dir"], str(self.parent_a))
-        self.assertIn("work/1210/sandbox1/.gemini-task/", rec["prompt"])
-        self.assertIn("项目工作目录是 work/1210/sandbox1", rec["prompt"])
+        self.assertIn("work/1210/sandbox1/.gemini-task/", rec["prompt"].replace("\\", "/"))
+        self.assertIn("项目工作目录是 work/1210/sandbox1", rec["prompt"].replace("\\", "/"))
         self.assertFalse(rec["allow_open_panel"])
         self.assertIn("占用前台 0.00s", p.stderr)
 
@@ -897,8 +904,8 @@ function run(argv) {
         """精确目录已连接时保持原短开场词格式。"""
         env = self._base_env(connected=[self.child_a])
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -909,8 +916,8 @@ function run(argv) {
         """未命中任何已连接父目录且未传 --allow-open-panel 时直接退 13，不调用 dispatch。"""
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.unconnected), "--brief", str(self.brief), "--timeout", "1"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.unconnected), "--brief", str(self.brief), "--timeout", "1"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
         self.assertIn("setup-roots", p.stderr)
@@ -921,10 +928,10 @@ function run(argv) {
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.unconnected), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.unconnected), "--brief", str(self.brief),
                 "--timeout", "1", "--poll", "0.5", "--allow-open-panel",
             ],
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -935,8 +942,8 @@ function run(argv) {
         """setup-roots 对已连接父目录返回 already_connected 且前台耗时 0。"""
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
-            [str(CLI_BIN), "setup-roots", str(self.parent_a), str(self.unconnected)],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "setup-roots", str(self.parent_a), str(self.unconnected)],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("already_connected", p.stdout)
@@ -947,8 +954,8 @@ function run(argv) {
         env = self._base_env(connected=[self.parent_a], extra={"FAKE_DISPATCH_DELAY": "0.35"})
         procs = [
             subprocess.Popen(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             )
             for _ in range(3)
         ]
@@ -976,8 +983,8 @@ function run(argv) {
             extra={"FAKE_DISPATCH_BACKUP_SKIPPED": "1"},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("已后台跳过备份上限提示", p.stderr)
@@ -999,8 +1006,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("等待期间检测到备份上限提示", p.stderr)
@@ -1023,8 +1030,8 @@ function run(argv) {
             extra={"FAKE_DISMISS_HIT_ON_CALL": "1"},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "dismiss-backup-prompt"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "dismiss-backup-prompt"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         data = json.loads(p.stdout.strip())
@@ -1075,8 +1082,8 @@ function run(argv) {
             extra={"FAKE_CONV_ID": "sidebar.conversation.c_stale_dead"},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1108,8 +1115,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1119,13 +1126,13 @@ function run(argv) {
         """prepare-pool 预建槽位写入 conv_pool.json，pool-status 正确展示。"""
         env = self._base_env(connected=[self.parent_a])
         p1 = subprocess.run(
-            [str(CLI_BIN), "prepare-pool", "--dir", str(self.parent_a), "--count", "2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "prepare-pool", "--dir", str(self.parent_a), "--count", "2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
         p2 = subprocess.run(
-            [str(CLI_BIN), "pool-status"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-status"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
         self.assertIn("sidebar.conversation.c_pool001", p2.stdout)
@@ -1139,8 +1146,8 @@ function run(argv) {
 
         # 1) 空池 -> 退 1
         p_empty = subprocess.run(
-            [str(CLI_BIN), "pool-free", "--dir", str(self.child_a), "--json"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-free", "--dir", str(self.child_a), "--json"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_empty.returncode, 1, (p_empty.stdout, p_empty.stderr))
         d_empty = json.loads(p_empty.stdout.strip())
@@ -1150,8 +1157,8 @@ function run(argv) {
 
         # 2) 未连接目录 -> 退 1
         p_unconn = subprocess.run(
-            [str(CLI_BIN), "pool-free", "--dir", str(self.unconnected), "--json"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-free", "--dir", str(self.unconnected), "--json"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_unconn.returncode, 1, (p_unconn.stdout, p_unconn.stderr))
         d_unconn = json.loads(p_unconn.stdout.strip())
@@ -1178,14 +1185,14 @@ function run(argv) {
         }), encoding="utf-8")
 
         p_busy = subprocess.run(
-            [str(CLI_BIN), "pool-free", "--dir", str(self.child_a)],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-free", "--dir", str(self.child_a)],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_busy.returncode, 1, (p_busy.stdout, p_busy.stderr))
 
         p_other = subprocess.run(
-            [str(CLI_BIN), "pool-free", "--dir", str(other_root)],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-free", "--dir", str(other_root)],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_other.returncode, 0, (p_other.stdout, p_other.stderr))
 
@@ -1201,8 +1208,8 @@ function run(argv) {
             }
         }), encoding="utf-8")
         p_dead = subprocess.run(
-            [str(CLI_BIN), "pool-free", "--dir", str(self.child_a), "--json"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "pool-free", "--dir", str(self.child_a), "--json"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_dead.returncode, 0, (p_dead.stdout, p_dead.stderr))
         d_dead = json.loads(p_dead.stdout.strip())
@@ -1219,18 +1226,18 @@ function run(argv) {
 
         # 1) 空池不带授权 -> 失败退 13
         p_denied = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env_base, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env_base, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_denied.returncode, 13, (p_denied.stdout, p_denied.stderr))
 
         # 2) 带 --allow-folder-menu -> 现开 c_new001，登记入池，完成后释放为 idle，turns=1
         p1 = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--timeout", "1", "--poll", "0.5", "--allow-folder-menu",
             ],
-            env=env_base, capture_output=True, text=True,
+            env=env_base, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
         self.assertIn("模式=new_menu", p1.stderr)
@@ -1245,8 +1252,8 @@ function run(argv) {
 
         # 3) 再次派活（即使不带 --allow-folder-menu）直接复用刚入池的 c_new001
         p2 = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env_base, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            env=env_base, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
         self.assertIn("模式=reuse", p2.stderr)
@@ -1266,8 +1273,8 @@ function run(argv) {
         )
         procs = [
             subprocess.Popen(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-                env=env_conc, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+                env=env_conc, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             )
             for _ in range(2)
         ]
@@ -1288,6 +1295,7 @@ function run(argv) {
             self.assertEqual(entry["status"], "idle")
             self.assertEqual(entry["busy_pid"], 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ax_helper binary test")
     def test_desktop_restore_plan_and_state_recording(self):
         """原生 gemini-ax-helper plan-desktop-restore 覆盖 4 种 Gemini 窗口原态与原非 Gemini 焦点恢复，且 CLI 任务状态文件完整记录。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -1303,7 +1311,7 @@ function run(argv) {
                 cmd.append("--has-prev-app")
             if has_focus:
                 cmd.append("--has-prev-focus")
-            p = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
             data = json.loads(p.stdout.strip())
             self.assertTrue(data["ok"], data)
             self.assertEqual(data["gemini_prev_state"], state_name)
@@ -1320,10 +1328,10 @@ function run(argv) {
         )
         p_cli = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--timeout", "1", "--poll", "0.5", "--allow-folder-menu",
             ],
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_cli.returncode, 0, (p_cli.stdout, p_cli.stderr))
         state_files = list((self.state_dir / "tasks").glob("*.json"))
@@ -1334,6 +1342,7 @@ function run(argv) {
         self.assertEqual(st.get("restore_steps"), ["minimize_gemini", "reactivate_prev_app", "restore_prev_focus"])
         self.assertAlmostEqual(st.get("restore_sec"), 0.05, places=3)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_static_safety_invariants(self):
         """静态护栏：ax_helper.swift 与 gemini-app-run 禁止对 Gemini 调用 AXRaise/activate/unhide/NSApp.activate/不带 -g 的 open；仅允许隔离函数 restorePreviousNonGeminiApp 在排除 Gemini 后切回原非 Gemini 应用。"""
         src = HELPER_SRC.read_text(encoding="utf-8")
@@ -1426,8 +1435,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1461,8 +1470,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 16, (p.stdout, p.stderr))
         self.assertNotEqual(p.returncode, 124)
@@ -1494,8 +1503,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1525,8 +1534,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1555,8 +1564,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 124, (p.stdout, p.stderr))
         state_files = list((self.state_dir / "tasks").glob("*.json"))
@@ -1582,8 +1591,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -1609,8 +1618,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.2", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.2", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 19, (p.stdout, p.stderr))
         self.assertIn("app_state=lost", p.stderr)
@@ -1632,8 +1641,8 @@ function run(argv) {
             },
         )
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         seen_alive_ts = []
         seen_working_state = False
@@ -1694,16 +1703,16 @@ function run(argv) {
             "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
             "GEMINI_APP_RUN_NEEDS_ATTENTION_SEC": "0.3",
         })
-        p = subprocess.run([str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+        p = subprocess.run([*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                             "--timeout", "0.1", "--poll", "0.2"], env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn(f"会话 {cid} 已允许工具 Start Process", p.stderr)
         calls = [item for item in self._read_logs() if item["cmd"] == "conv-status"]
         self.assertTrue(calls[0]["tool_allowed"], calls)
         self.assertFalse(calls[1]["tool_allowed"], calls)
-        active = subprocess.run([str(CLI_BIN), "conv-activity", "--conv-id", cid], env=dict(
-            env, FAKE_CONV_STATUS_SEQ=json.dumps(["tool_confirmation"])), capture_output=True, text=True)
+        active = subprocess.run([*_cli_cmd(), "conv-activity", "--conv-id", cid], env=dict(
+            env, FAKE_CONV_STATUS_SEQ=json.dumps(["tool_confirmation"])), capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertIsNone(json.loads(active.stdout)["tool_allowed"])
 
     def test_file_progress_defers_resume_when_sidebar_says_idle(self):
@@ -1714,9 +1723,9 @@ function run(argv) {
             "FAKE_CONTINUE_RESULT_DIR": str(self.child_a),
             "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
         })
-        p = subprocess.run([str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+        p = subprocess.run([*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                             "--timeout", "0.1", "--poll", "0.2"], env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertFalse(any(item["cmd"] == "continue-conv" for item in self._read_logs()))
 
@@ -1725,9 +1734,9 @@ function run(argv) {
             # 依据: 1.3 秒派发慢于 0.6 秒执行预算；派发后 fake 立即交 DONE。
             "FAKE_DISPATCH_DELAY": "1.3",
         })
-        p = subprocess.run([str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+        p = subprocess.run([*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                             "--timeout", "0.01", "--poll", "0.2"], env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         state = json.loads(next((self.state_dir / "tasks").glob("*.json")).read_text())
         self.assertGreaterEqual(state["queue_seconds"], 1)
@@ -1747,10 +1756,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(proc.returncode, 17, (proc.stdout, proc.stderr))
         self.assertIn(f"Gemini App 对话在等人确认(需要注意),会话 {conv_id}", proc.stderr)
@@ -1799,10 +1808,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
 
@@ -1863,10 +1872,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
         logs = self._read_logs()
@@ -1910,10 +1919,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
         logs = self._read_logs()
@@ -1964,10 +1973,10 @@ function run(argv) {
         )
         t0 = time.time()
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         elapsed = time.time() - t0
         self.assertEqual(proc.returncode, 14, (proc.stdout, proc.stderr))
@@ -2005,10 +2014,10 @@ function run(argv) {
         )
         t0 = time.time()
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         elapsed = time.time() - t0
         self.assertEqual(proc.returncode, 16, (proc.stdout, proc.stderr))
@@ -2050,10 +2059,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         logs = self._read_logs()
         self.assertEqual(len([e for e in logs if e.get("cmd") == "dispatch"]), 1, (proc.stderr, logs))
@@ -2078,10 +2087,10 @@ function run(argv) {
             },
         )
         proc = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(proc.returncode, 14, (proc.stdout, proc.stderr))
         logs = self._read_logs()
@@ -2100,8 +2109,8 @@ function run(argv) {
         )
         # 依据: 单元测试用 1 分钟超时和 0.2s 轮询保证快速结束。
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         logs = self._read_logs()
@@ -2123,12 +2132,12 @@ function run(argv) {
                 connected=[self.parent_a],
                 extra={"FAKE_CONV_STATUS_SEQ": json.dumps([status_token])},
             )
-            p1 = subprocess.run([str(CLI_BIN), "conv-health", "--conv-id", cid], env=env, capture_output=True, text=True)
+            p1 = subprocess.run([*_cli_cmd(), "conv-health", "--conv-id", cid], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.assertEqual(p1.returncode, expect_rc, (status_token, p1.stdout, p1.stderr))
             self.assertIn("请改用新派", p1.stderr)
             p2 = subprocess.run(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
-                env=env, capture_output=True, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             self.assertEqual(p2.returncode, expect_rc, (status_token, p2.stdout, p2.stderr))
             self.assertIn("请改用新派", p2.stderr)
@@ -2150,8 +2159,8 @@ function run(argv) {
             },
         )
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--steer-file", str(steer_file), "--timeout", "1", "--poll", "0.2"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--steer-file", str(steer_file), "--timeout", "1", "--poll", "0.2"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         try:
             # 依据: 最多等 5 秒待派发完成写状态文件后注入 steer-now。
@@ -2189,8 +2198,8 @@ function run(argv) {
         )
         # 依据: 基础时限 0.025 分钟(1.5 秒)，在 0.8 秒写入增长内容触发延时，在 2.0 秒写 DONE 完成。
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.025", "--poll", "0.2"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.025", "--poll", "0.2"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         try:
             task_root = self.child_a / ".gemini-task"
@@ -2229,8 +2238,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 124, (p.stdout, p.stderr))
         st = json.loads(next((self.state_dir / "tasks").glob("*.json")).read_text(encoding="utf-8"))
@@ -2251,8 +2260,8 @@ function run(argv) {
         )
         t0 = time.time()
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         try:
             task_root = self.child_a / ".gemini-task"
@@ -2301,8 +2310,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         status_calls = [r for r in self._read_logs() if r["cmd"] == "conv-status"]
@@ -2322,8 +2331,8 @@ function run(argv) {
         )
         t0 = time.time()
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         elapsed = time.time() - t0
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
@@ -2333,8 +2342,8 @@ function run(argv) {
         self.assertEqual(st.get("exit_code"), 13)
         # 验证 dispatch.lock 已释放（非阻塞拿锁应立即成功）
         lock_file = self.state_dir / "dispatch.lock"
-        with open(lock_file, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with open(lock_file, "a+") as lf:
+            assert platform_compat.lock_file_nonblocking(lf)
             # 2) 在本进程持锁期间另起派发，应在派发总时限内超时退 13
             env2 = self._base_env(
                 connected=[self.parent_a],
@@ -2342,14 +2351,15 @@ function run(argv) {
             )
             t1 = time.time()
             p2 = subprocess.run(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-                env=env2, capture_output=True, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+                env=env2, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             elapsed2 = time.time() - t1
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            platform_compat.unlock_file(lf)
         self.assertEqual(p2.returncode, 13, (p2.stdout, p2.stderr))
         self.assertLess(elapsed2, 4.0, f"等锁超时应尽快退 13，实际耗时 {elapsed2:.2f}s")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_sigterm_before_start_exits_13_and_releases_lock(self):
         """未开工（无 conv_id）时收到 SIGTERM ⇒ 退出 13 而非 130，且释放 dispatch.lock。"""
         env = self._base_env(
@@ -2357,8 +2367,8 @@ function run(argv) {
             extra={"FAKE_DISPATCH_DELAY": "5.0"},
         )
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         try:
             # 依据: 最多等 5 秒待进程进入 dispatching 状态后发送 SIGTERM。
@@ -2377,9 +2387,9 @@ function run(argv) {
         self.assertEqual(st.get("status"), "failed", st)
         # 验证 dispatch.lock 已释放
         lock_file = self.state_dir / "dispatch.lock"
-        with open(lock_file, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        with open(lock_file, "a+") as lf:
+            assert platform_compat.lock_file_nonblocking(lf)
+            platform_compat.unlock_file(lf)
 
     def test_pool_prunes_excess_idle_convs_per_mount(self):
         """每个挂载目录空闲对话超过上限 K=3 时从 conv_pool.json 摘除多余条目，保留最近使用的 3 个空闲及全部活跃 busy 对话。"""
@@ -2430,8 +2440,8 @@ function run(argv) {
             extra={"FAKE_CONV_ID": "sidebar.conversation.c_a_idle_09", "GEMINI_APP_RUN_RESERVE_SEC": "0"},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         pool_after = json.loads(pool_file.read_text(encoding="utf-8"))["conversations"]
@@ -2454,11 +2464,11 @@ function run(argv) {
         )
         p1 = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--line", "AI-Harness", "--app-tag", "a1b2", "--conv-title", title1,
                 "--timeout", "1", "--poll", "0.2",
             ],
-            env=env1, capture_output=True, text=True,
+            env=env1, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
         rename_logs = [r for r in self._read_logs() if r["cmd"] == "rename-conv"]
@@ -2475,11 +2485,11 @@ function run(argv) {
         title2 = "AI-Harness·第二件复用·#c3d4"
         p2 = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--line", "AI-Harness", "--app-tag", "c3d4", "--conv-title", title2,
                 "--timeout", "1", "--poll", "0.2",
             ],
-            env=env1, capture_output=True, text=True,
+            env=env1, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
         rename_logs2 = [r for r in self._read_logs() if r["cmd"] == "rename-conv"]
@@ -2500,11 +2510,11 @@ function run(argv) {
         )
         p = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--line", "AI-Harness", "--app-tag", "e5f6", "--conv-title", title,
                 "--timeout", "1", "--poll", "0.2",
             ],
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("重命名会话", p.stderr)
@@ -2525,15 +2535,15 @@ function run(argv) {
         )
         t_before = time.time()
         p1 = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env1, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env1, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
         pool = json.loads((self.state_dir / "conv_pool.json").read_text(encoding="utf-8"))
         self.assertGreater(pool["conversations"][cid].get("reserved_until", 0), t_before + 30.0)
 
         # 保留期内 pool-free 不应计为空闲可复用
-        pf = subprocess.run([str(CLI_BIN), "pool-free", "--dir", str(self.child_a), "--json"], env=env1, capture_output=True, text=True)
+        pf = subprocess.run([*_cli_cmd(), "pool-free", "--dir", str(self.child_a), "--json"], env=env1, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(pf.returncode, 1, (pf.stdout, pf.stderr))
         self.assertEqual(json.loads(pf.stdout)["free_count"], 0)
 
@@ -2544,10 +2554,10 @@ function run(argv) {
         )
         p2 = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--timeout", "1", "--poll", "0.2", "--allow-folder-menu",
             ],
-            env=env2, capture_output=True, text=True,
+            env=env2, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -2588,10 +2598,10 @@ function run(argv) {
         )
         p = subprocess.run(
             [
-                str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+                *_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                 "--conv-id", cid, "--timeout", "1", "--poll", "0.2",
             ],
-            env=env, capture_output=True, text=True,
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         pool_after = json.loads((self.state_dir / "conv_pool.json").read_text(encoding="utf-8"))
@@ -2621,13 +2631,13 @@ function run(argv) {
             connected=[self.parent_a],
             extra={"FAKE_SIMULATE_NEW_MENU": "1"},
         )
-        pf = subprocess.run([str(CLI_BIN), "pool-free", "--dir", str(self.child_a), "--json"], env=env, capture_output=True, text=True)
+        pf = subprocess.run([*_cli_cmd(), "pool-free", "--dir", str(self.child_a), "--json"], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(pf.returncode, 0, (pf.stdout, pf.stderr))
         self.assertIn(cid, json.loads(pf.stdout)["free_conv_ids"])
 
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -2639,21 +2649,22 @@ function run(argv) {
         """gemini-app-run rename-conv 子命令透传 helper（含失败透传），且原生 gemini-ax-helper 缺参安全拒绝。"""
         env = self._base_env(connected=[self.parent_a])
         p_ok = subprocess.run(
-            [str(CLI_BIN), "rename-conv", "--conv-id", "sidebar.conversation.c_cli01", "--title", "FDE·核查·#1a2b"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "rename-conv", "--conv-id", "sidebar.conversation.c_cli01", "--title", "FDE·核查·#1a2b"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_ok.returncode, 0, (p_ok.stdout, p_ok.stderr))
         self.assertTrue(json.loads(p_ok.stdout.strip())["renamed"])
 
         env_fail = self._base_env(connected=[self.parent_a], extra={"FAKE_RENAME_FAIL": "1"})
         p_fail = subprocess.run(
-            [str(CLI_BIN), "rename-conv", "--conv-id", "sidebar.conversation.c_cli01", "--title", "FDE·核查·#1a2b"],
-            env=env_fail, capture_output=True, text=True,
+            [*_cli_cmd(), "rename-conv", "--conv-id", "sidebar.conversation.c_cli01", "--title", "FDE·核查·#1a2b"],
+            env=env_fail, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_fail.returncode, 14, (p_fail.stdout, p_fail.stderr))
         self.assertFalse(json.loads(p_fail.stdout.strip())["renamed"])
 
-        p_bad = subprocess.run([str(HELPER_BIN), "rename-conv"], capture_output=True, text=True)
+        native_bin = (WORK_DIR / "gemini-win-helper.exe") if sys.platform == "win32" else HELPER_BIN
+        p_bad = subprocess.run([str(native_bin), "rename-conv"], capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertIn(p_bad.returncode, (2, 10), (p_bad.stdout, p_bad.stderr))
         self.assertFalse(json.loads(p_bad.stdout.strip())["ok"])
 
@@ -2717,7 +2728,7 @@ function run(argv) {
             "    assert ok\n"
         )
         env = dict(os.environ, GEMINI_APP_RUN_STATE_DIR=str(self.state_dir), PYTHONPATH=str(WORK_DIR))
-        res = subprocess.run([sys.executable, "-c", worker_code, str(CLI_BIN)], env=env, capture_output=True, text=True, timeout=10)
+        res = subprocess.run([sys.executable, "-c", worker_code, str(CLI_BIN)], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertFalse(dead_ticket.exists())
 
@@ -2736,8 +2747,8 @@ function run(argv) {
             },
         )
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2", "--allow-folder-menu"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2", "--allow-folder-menu"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         blocker = None
         try:
@@ -2759,12 +2770,13 @@ function run(argv) {
             # 占住 dispatch.lock 约 3.5 秒，期间持续向 result.md 追加内容
             lock_ready = self.root / "blocker.ready"
             lock_code = (
-                "import fcntl, pathlib, sys, time; "
+                f"import pathlib, sys, time; sys.path.insert(0, {str(WORK_DIR)!r}); "
+                "import platform_compat; "
                 "f = open(sys.argv[1], 'a+'); "
-                "fcntl.flock(f.fileno(), fcntl.LOCK_EX); "
+                "platform_compat.lock_file_blocking(f); "
                 "pathlib.Path(sys.argv[2]).write_text('1'); "
                 "time.sleep(3.5); "
-                "fcntl.flock(f.fileno(), fcntl.LOCK_UN)"
+                "platform_compat.unlock_file(f)"
             )
             blocker = subprocess.Popen([sys.executable, "-c", lock_code, str(self.state_dir / "dispatch.lock"), str(lock_ready)])
             ready_dl = time.time() + 5.0
@@ -2804,6 +2816,7 @@ function run(argv) {
         self.assertEqual(alert_calls[0].get("kind"), "lock_busy", alert_calls)
         self.assertIn("dispatch.lock", alert_calls[0].get("text", ""))
 
+    @unittest.skipUnless(sys.platform == "darwin", "POSIX 40-worker SIGTERM stress test")
     def test_stress_40_concurrent_dispatch_and_polling_with_30s_hold(self):
         """压测：40 个件同时派发+轮询（每次慢派发持锁 30 秒），断言每个轮询件两次状态查询间隔<=3分钟、停对话2分钟内拿到锁。"""
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -2826,8 +2839,8 @@ function run(argv) {
                 },
             )
             p = subprocess.Popen(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "4", "--poll", "1.0", "--allow-folder-menu"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "4", "--poll", "1.0", "--allow-folder-menu"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             )
             poller_procs.append(p)
 
@@ -2868,8 +2881,8 @@ function run(argv) {
                 },
             )
             p = subprocess.Popen(
-                [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(slow_brief), "--timeout", "3", "--poll", "1.0", "--allow-folder-menu"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(slow_brief), "--timeout", "3", "--poll", "1.0", "--allow-folder-menu"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             )
             slow_procs.append(p)
 
@@ -3105,7 +3118,8 @@ function run(argv) {
             backup_path = Path(info_slow.get("draft_backup_path") or "")
             self.assertTrue(backup_path.is_file(), f"缺少草稿备份文件: {info_slow}")
             self.assertEqual(backup_path.read_text(encoding="utf-8"), draft_text)
-            self.assertEqual(backup_path.stat().st_mode & 0o777, 0o600)
+            if sys.platform != "win32":
+                self.assertEqual(backup_path.stat().st_mode & 0o777, 0o600)
         finally:
             if old_env is None:
                 os.environ.pop("GEMINI_APP_RUN_ENABLE_AUTO_RESTART", None)
@@ -3149,12 +3163,13 @@ function run(argv) {
         finally:
             mod.time.sleep = orig_sleep
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_folder_menu_error_distinguishes_menu_empty_from_unconnected(self):
         """原生 helper 明确区分「已授权但菜单为空(未就绪)」「已授权但菜单不匹配」与「目录未授权」。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
         r_empty = subprocess.run(
             [str(HELPER_BIN), "self-test-folder-menu-error", "--dir", str(self.child_a), "--authorized", str(self.parent_a), "--menu", ""],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         d_empty = json.loads(r_empty.stdout.strip())
         self.assertEqual(r_empty.returncode, 13)
@@ -3164,7 +3179,7 @@ function run(argv) {
 
         r_mis = subprocess.run(
             [str(HELPER_BIN), "self-test-folder-menu-error", "--dir", str(self.child_a), "--authorized", str(self.parent_a), "--menu", str(self.unconnected)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         d_mis = json.loads(r_mis.stdout.strip())
         self.assertEqual(d_mis["folder_mode"], "menu_mismatch")
@@ -3172,7 +3187,7 @@ function run(argv) {
 
         r_unconn = subprocess.run(
             [str(HELPER_BIN), "self-test-folder-menu-error", "--dir", str(self.unconnected), "--authorized", str(self.parent_a), "--menu", str(self.parent_a)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         d_unconn = json.loads(r_unconn.stdout.strip())
         self.assertEqual(d_unconn["folder_mode"], "unconnected")
@@ -3275,31 +3290,34 @@ function run(argv) {
                 f"常量 {name} 缺少「依据:」注释",
             )
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_allow_button_shortcut_suffix(self):
         """ax_helper 允许按钮支持「允许/Allow」带快捷键后缀，且拒绝无关后缀。"""
         helper_bin = CLI_BIN.parent / "gemini-ax-helper"
         self.assertTrue(helper_bin.is_file(), f"缺少编译后的 {helper_bin}")
         for desc in ("允许，键盘快捷键为 Command Return", "Allow, keyboard shortcut Command Return"):
             p = subprocess.run([str(helper_bin), "self-test-allow-button", "--desc", desc],
-                               capture_output=True, text=True, timeout=5)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(p.stdout).get("tool_allowed"), "matched", desc)
         for bad in ("Allow always", "不允许", "拒绝"):
             p = subprocess.run([str(helper_bin), "self-test-allow-button", "--desc", bad],
-                               capture_output=True, text=True, timeout=5)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIsNone(json.loads(p.stdout).get("tool_allowed"), bad)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_allow_button_tab_stop_id(self):
         """ax_helper 允许按钮支持 id 为 tab_stop_允许 / tab_stop_Allow。"""
         helper_bin = CLI_BIN.parent / "gemini-ax-helper"
         self.assertTrue(helper_bin.is_file(), f"缺少编译后的 {helper_bin}")
         for btn_id in ("tab_stop_允许", "tab_stop_Allow"):
             p = subprocess.run([str(helper_bin), "self-test-allow-button", "--id", btn_id],
-                               capture_output=True, text=True, timeout=5)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(p.stdout).get("tool_allowed"), "matched", btn_id)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_rename_context_menu_real_fixture(self):
         """基于真机 AXCell/AXMenu 夹具：同格内同 conv_id 菜单（即使 frame=0）可命中，且拒绝误命中其他会话的隐藏菜单。"""
         helper_bin = CLI_BIN.parent / "gemini-ax-helper"
@@ -3316,7 +3334,7 @@ function run(argv) {
                 "--frame-w", "0",
                 "--in-cell", "1",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_match.returncode, 0, p_match.stderr)
         self.assertTrue(json.loads(p_match.stdout).get("renamed"), "同格同 conv_id AXMenu 应命中")
@@ -3332,7 +3350,7 @@ function run(argv) {
                 "--frame-w", "0",
                 "--in-cell", "0",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_other.returncode, 0, p_other.stderr)
         self.assertFalse(json.loads(p_other.stdout).get("renamed"), "不得误命中其他会话的隐藏 AXMenu")
@@ -3348,11 +3366,12 @@ function run(argv) {
                 "--frame-w", "178",
                 "--in-cell", "0",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_open.returncode, 0, p_open.stderr)
         self.assertTrue(json.loads(p_open.stdout).get("renamed"), "已展开的可见 AXMenu 应命中")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_rename_confirm_button_real_fixture(self):
         """基于真机 AXSheet 夹具：命中 id=tab_stop_确认 / desc=确认，拒绝取消按钮及禁用态。"""
         helper_bin = CLI_BIN.parent / "gemini-ax-helper"
@@ -3365,7 +3384,7 @@ function run(argv) {
                 "--desc", "确认",
                 "--enabled", "1",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
         self.assertTrue(json.loads(p_ok.stdout).get("renamed"), "真机确认按钮 tab_stop_确认 应命中")
@@ -3378,7 +3397,7 @@ function run(argv) {
                 "--desc", "取消",
                 "--enabled", "1",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_cancel.returncode, 0, p_cancel.stderr)
         self.assertFalse(json.loads(p_cancel.stdout).get("renamed"), "取消按钮 tab_stop_取消 不得命中")
@@ -3391,7 +3410,7 @@ function run(argv) {
                 "--desc", "确认",
                 "--enabled", "0",
             ],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         self.assertEqual(p_disabled.returncode, 0, p_disabled.stderr)
         self.assertFalse(json.loads(p_disabled.stdout).get("renamed"), "禁用态确认按钮不得命中")
@@ -3408,9 +3427,9 @@ function run(argv) {
             # 依据: 缩短假 helper 状态巡检间隔以加速单测。
             "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
         })
-        p = subprocess.run([str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+        p = subprocess.run([*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                             "--timeout", "0.2", "--poll", "0.2"], env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         cont_calls = [item for item in self._read_logs() if item["cmd"] == "continue-conv"]
         self.assertGreaterEqual(len(cont_calls), 3, f"有进展重置后应允许续跑超过 2 次: {cont_calls}")
@@ -3427,11 +3446,12 @@ function run(argv) {
             # 依据: 缩短假 helper 状态巡检间隔以加速单测。
             "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
         })
-        p = subprocess.run([str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+        p = subprocess.run([*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief),
                             "--timeout", "0.2", "--poll", "0.2"], env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("判停前复核会话", p.stderr)
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_click_stop_called_on_sigterm_and_timeout(self):
         """项 3（真停）：超时与 SIGTERM 先调 click-stop 停掉对话再释放租约；旧版 helper 不支持 click-stop 时自动回退 stop-conv。"""
         cid = "sidebar.conversation.c_stop001"
@@ -3448,8 +3468,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.02", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 124, (p.stdout, p.stderr))
         stop_logs = [r for r in self._read_logs() if r["cmd"] == "click-stop"]
@@ -3470,8 +3490,8 @@ function run(argv) {
             },
         )
         proc = subprocess.Popen(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         )
         try:
             deadline = time.time() + 5.0
@@ -3496,8 +3516,8 @@ function run(argv) {
             extra={"FAKE_DISPATCH_DELAY": "0.25"},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         st = json.loads(next((self.state_dir / "tasks").glob("*.json")).read_text(encoding="utf-8"))
@@ -3533,8 +3553,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(brief_q), "--quality-gate", "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(brief_q), "--quality-gate", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         cont_logs = [r for r in self._read_logs() if r["cmd"] == "continue-conv"]
@@ -3562,8 +3582,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--quality-gate", "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--quality-gate", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         cont_logs = [r for r in self._read_logs() if r["cmd"] == "continue-conv"]
@@ -3581,8 +3601,8 @@ function run(argv) {
         heavy_brief.write_text("[重] 复杂架构方案\n正文内容\n", encoding="utf-8")
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(heavy_brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(heavy_brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("模型档位 AX 不可读", p.stderr)
@@ -3620,8 +3640,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3641,8 +3661,8 @@ function run(argv) {
         """显式传 --model 时应透传给 helper dispatch 并记录实际生效的 model_tier。"""
         env = self._base_env(connected=[self.parent_a])
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Neon", "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Neon", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3658,13 +3678,13 @@ function run(argv) {
         env = self._base_env(connected=[self.parent_a])
         env["GEMINI_APP_DEFAULT_MODEL"] = "Neon"
         p1 = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
         p2 = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Hydrogen", "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Hydrogen", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3680,7 +3700,7 @@ function run(argv) {
         proc = subprocess.run(
             [sys.executable, str(mcp_script)],
             input="\n".join(json.dumps(r) for r in reqs) + "\n",
-            text=True, capture_output=True, timeout=15,
+            text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=15,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         resps = [json.loads(ln) for ln in proc.stdout.strip().splitlines()]
@@ -3702,8 +3722,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "2", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "2", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3725,8 +3745,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "2", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "2", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3745,8 +3765,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
         dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
@@ -3768,8 +3788,8 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--conv-id", bad_cid, "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
-            env=env, capture_output=True, text=True,
+            [*_cli_cmd(), "--dir", str(self.child_a), "--conv-id", bad_cid, "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 13, (p.stdout, p.stderr))
         pool_after = json.loads((self.state_dir / "conv_pool.json").read_text(encoding="utf-8"))
@@ -3835,6 +3855,7 @@ function run(argv) {
         finally:
             mod.run_helper_json = orig
 
+    @unittest.skipUnless(sys.platform != "win32", "POSIX bash setup-agent.sh test")
     def test_setup_agent_handles_empty_and_invalid_mcp_json(self):
         """setup-agent.sh 遇到空的 Antigravity/Cursor MCP 配置文件应视为空对象，遇损坏 JSON 应保留备份并明确报错。"""
         setup_script = WORK_DIR / "scripts" / "setup-agent.sh"
@@ -3851,7 +3872,7 @@ function run(argv) {
 
             p_agy = subprocess.run(
                 ["bash", str(setup_script), "--agent", "antigravity"],
-                env=env, capture_output=True, text=True,
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             self.assertEqual(p_agy.returncode, 0, (p_agy.stdout, p_agy.stderr))
             d_agy = json.loads(agy_cfg.read_text(encoding="utf-8"))
@@ -3859,7 +3880,7 @@ function run(argv) {
 
             p_cur = subprocess.run(
                 ["bash", str(setup_script), "--agent", "cursor"],
-                env=env, capture_output=True, text=True,
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             self.assertEqual(p_cur.returncode, 0, (p_cur.stdout, p_cur.stderr))
             d_cur = json.loads(cur_cfg.read_text(encoding="utf-8"))
@@ -3869,23 +3890,25 @@ function run(argv) {
             agy_cfg.write_text("{broken json", encoding="utf-8")
             p_bad = subprocess.run(
                 ["bash", str(setup_script), "--agent", "antigravity"],
-                env=env, capture_output=True, text=True,
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             self.assertNotEqual(p_bad.returncode, 0, (p_bad.stdout, p_bad.stderr))
             self.assertIn("原文件已备份", p_bad.stderr + p_bad.stdout)
             self.assertTrue(agy_cfg.with_suffix(".json.bak").is_file())
 
+    @unittest.skipUnless(sys.platform != "win32", "POSIX bash install.sh test")
     def test_install_sh_inplace_dry_run_skips_self_copy(self):
         """在安装目录原地运行 install.sh 时应识别同目录并跳过覆盖/删除子目录。"""
         install_sh = WORK_DIR / "install.sh"
         p = subprocess.run(
             ["bash", str(install_sh), "--prefix", str(WORK_DIR), "--dry-run"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
         self.assertIn("原地运行", p.stdout)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_wake_transition_race_and_fail_safe(self):
         """原生 helper 唤醒状态机：入口严格 fail-safe、解盾过渡期瞬态 nil 防抖不误早退、明确真锁屏零延迟中止、持续 nil 超时 fail-safe 中止且保留权威诊断。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -3894,7 +3917,7 @@ function run(argv) {
             cmd = [str(HELPER_BIN), "self-test-wake-transition", "--frames-json", json.dumps(frames)]
             if extra_args:
                 cmd.extend(extra_args)
-            p = subprocess.run(cmd, capture_output=True, text=True)
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
             data = json.loads(p.stdout.strip())
             return p.returncode, data
 
@@ -4036,10 +4059,10 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 11, (p.stdout, p.stderr))
         self.assertIn("screen_locked=True", p.stderr)
@@ -4077,15 +4100,16 @@ function run(argv) {
             extra={"FAKE_PREPARE_POOL_FAIL_JSON": json.dumps(prep_fail, ensure_ascii=False)},
         )
         p = subprocess.run(
-            [str(CLI_BIN), "prepare-pool", "--dir", str(self.parent_a), "--count", "1"],
+            [*_cli_cmd(), "prepare-pool", "--dir", str(self.parent_a), "--count", "1"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 11, (p.stdout, p.stderr))
         self.assertIn("display_asleep=True", p.stderr)
         self.assertIn("window_unavailable_reason=wake_timeout_display_asleep", p.stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_native_helper_wake_display_asleep_stopsaver_retry_and_malformed_input(self):
         """原生 helper 唤醒状态机回归：displayAsleep+has_window 不误返 wake_ok、黑屏→亮屏节流重试 stopSaver、中止释放保活、畸形帧有限步收束不死循环。"""
         self.assertTrue(HELPER_BIN.exists(), f"未编译 {HELPER_BIN}")
@@ -4094,7 +4118,7 @@ function run(argv) {
             cmd = [str(HELPER_BIN), "self-test-wake-transition", "--frames-json", json.dumps(frames)]
             if extra_args:
                 cmd.extend(extra_args)
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
             data = json.loads(p.stdout.strip())
             return p.returncode, data
 
@@ -4204,10 +4228,10 @@ function run(argv) {
             },
         )
         p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
+            [*_cli_cmd(), "--dir", str(self.child_a), "--brief", str(self.brief), "--conv-id", cid, "--timeout", "1", "--poll", "0.2"],
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p.returncode, 11, (p.stdout, p.stderr))
         self.assertIn("screen_locked=True", p.stderr)
@@ -4255,6 +4279,7 @@ function run(argv) {
         self.assertGreaterEqual(by_cmd["composer-ready"], 10.0)
         self.assertGreaterEqual(by_cmd["read-model"], 10.0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS/POSIX-specific test")
     def test_ax_helper_static_guards_keepalive_early_exit_and_skip_post_wait(self):
         """源码静态护栏：进程级防息屏断言边界、continue/stop/rename 锁屏早退、dispatch reuse 分支 skipPostWait 透传、建窗守卫不覆盖及诊断一致。"""
         src = (WORK_DIR / "ax_helper.swift").read_text(encoding="utf-8")

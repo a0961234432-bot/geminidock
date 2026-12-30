@@ -17,7 +17,9 @@ Input/
 *.bak
 *.log
 
-# Compiled native binaries & release archives (rebuilt locally via swiftc)
+# Compiled native binaries & release archives (rebuilt locally via swiftc / csc)
 gemini-ax-helper
 .gemini-ax-helper.tmp.*
+gemini-win-helper.exe
+.gemini-win-helper.tmp.*.exe
 *.zip

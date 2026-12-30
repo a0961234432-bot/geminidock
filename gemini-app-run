@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
-import fcntl
 import itertools
 import json
 import os
@@ -40,10 +39,24 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from platform_compat import (
+    IS_WINDOWS,
+    build_exec_cmd,
+    default_helper_bin,
+    default_state_dir,
+    find_csc_exe,
+    get_windows_process_uptimes,
+    lock_file_nonblocking,
+    no_window_kwargs,
+    pid_alive as _compat_pid_alive,
+    restrict_file_permissions,
+    unlock_file,
+)
+import win_backend
 from run_status import read_json
-HELPER_SRC = SCRIPT_DIR / "ax_helper.swift"
-HELPER_BIN = Path(os.environ.get("GEMINI_APP_RUN_HELPER_BIN", str(SCRIPT_DIR / "gemini-ax-helper")))
-STATE_DIR = Path(os.environ.get("GEMINI_APP_RUN_STATE_DIR", "/tmp/gemini-app-run-state"))
+HELPER_SRC = SCRIPT_DIR / ("win_helper.cs" if IS_WINDOWS else "ax_helper.swift")
+HELPER_BIN = default_helper_bin(SCRIPT_DIR)
+STATE_DIR = default_state_dir()
 TASKS_DIR = STATE_DIR / "tasks"
 LOCK_FILE = STATE_DIR / "dispatch.lock"
 LOCK_QUEUE_DIR = STATE_DIR / "lock_queue"
@@ -56,7 +69,8 @@ POOL_FILE = STATE_DIR / "conv_pool.json"
 def _default_parent_roots() -> list[str]:
     raw = os.environ.get("GEMINI_APP_RUN_PARENT_ROOTS", "").strip()
     if raw:
-        parts = [p.strip() for p in re.split(r"[:,]", raw) if p.strip()]
+        sep_pat = r"[;,]" if IS_WINDOWS else r"[:,]"
+        parts = [p.strip() for p in re.split(sep_pat, raw) if p.strip()]
         if parts:
             return parts
     return [
@@ -306,6 +320,54 @@ def ensure_helper_binary() -> Path:
     if os.environ.get("GEMINI_APP_RUN_HELPER_BIN"):
         return HELPER_BIN
     need_build = not HELPER_BIN.exists()
+    if IS_WINDOWS:
+        if not need_build and HELPER_SRC.exists():
+            if HELPER_SRC.stat().st_mtime > HELPER_BIN.stat().st_mtime:
+                need_build = True
+        if need_build:
+            if not HELPER_SRC.exists():
+                eprint(f"错误：找不到 Windows 辅助程序源码 {HELPER_SRC}")
+                sys.exit(15)
+            csc = find_csc_exe()
+            if not csc:
+                eprint("错误：未检测到 .NET Framework csc.exe，无法编译 gemini-win-helper.exe")
+                sys.exit(15)
+            wpf_dir = csc.parent / "WPF"
+            eprint("正在使用系统 csc.exe 编译 Windows UIA 助手 gemini-win-helper.exe ...")
+            tmp_bin = HELPER_BIN.with_name(f".gemini-win-helper.tmp.{os.getpid()}.exe")
+            try:
+                res = subprocess.run(
+                    [
+                        str(csc),
+                        "/nologo",
+                        "/optimize",
+                        "/codepage:65001",
+                        "/utf8output",
+                        f"/r:{wpf_dir / 'UIAutomationClient.dll'}",
+                        f"/r:{wpf_dir / 'UIAutomationTypes.dll'}",
+                        f"/r:{wpf_dir / 'WindowsBase.dll'}",
+                        "/r:System.Web.Extensions.dll",
+                        f"/out:{tmp_bin}",
+                        str(HELPER_SRC),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **no_window_kwargs(),
+                )
+                if res.returncode != 0:
+                    eprint(f"错误：编译 gemini-win-helper.exe 失败：\n{(res.stderr or res.stdout).strip()}")
+                    sys.exit(15)
+                os.replace(tmp_bin, HELPER_BIN)
+            finally:
+                if tmp_bin.exists():
+                    try:
+                        tmp_bin.unlink()
+                    except OSError:
+                        pass
+        return HELPER_BIN
     if not need_build and HELPER_SRC.exists():
         if HELPER_SRC.stat().st_mtime > HELPER_BIN.stat().st_mtime:
             need_build = True
@@ -657,6 +719,8 @@ def get_gemini_app_pids() -> list[tuple[int, float]]:
             except ValueError:
                 continue
         return fake_out
+    if IS_WINDOWS:
+        return get_windows_process_uptimes("Gemini.exe")
     try:
         res = subprocess.run(
             ["ps", "-eo", "pid=,etime=,comm="],
@@ -707,19 +771,22 @@ def has_busy_pool_convs(pool: dict) -> bool:
 
 
 def restart_gemini_app_process(probe_conv_id: str = "") -> tuple[bool, str, float]:
-    """执行 Gemini App 重启：osascript quit -> 等退出 -> open -g -j -a Gemini -> 等主窗口就绪。
+    """执行 Gemini App 重启：graceful quit -> 等退出 -> 后台启动 -> 等主窗口就绪。
     返回 (ok, after_timing_str, elapsed_sec)。
     """
     t0 = time.monotonic()
-    try:
-        subprocess.run(
-            ["osascript", "-e", 'tell application "Gemini" to quit'],
-            capture_output=True,
-            text=True,
-            timeout=APP_QUIT_CMD_TIMEOUT_SEC,
-        )
-    except Exception as exc:
-        eprint(f"[gemini-app-run] 警告：osascript quit Gemini 异常：{exc}")
+    if IS_WINDOWS:
+        run_helper_json(["close-app"], timeout_sec=APP_QUIT_CMD_TIMEOUT_SEC)
+    else:
+        try:
+            subprocess.run(
+                ["osascript", "-e", 'tell application "Gemini" to quit'],
+                capture_output=True,
+                text=True,
+                timeout=APP_QUIT_CMD_TIMEOUT_SEC,
+            )
+        except Exception as exc:
+            eprint(f"[gemini-app-run] 警告：osascript quit Gemini 异常：{exc}")
 
     quit_deadline = time.monotonic() + APP_QUIT_WAIT_SEC
     while time.monotonic() < quit_deadline:
@@ -731,7 +798,19 @@ def restart_gemini_app_process(probe_conv_id: str = "") -> tuple[bool, str, floa
     if remaining_pids:
         for pid, _up in remaining_pids:
             try:
-                os.kill(pid, signal.SIGKILL)
+                if IS_WINDOWS:
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", str(pid)],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=5,
+                        **no_window_kwargs(),
+                    )
+                else:
+                    os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         kill_deadline = time.monotonic() + APP_KILL_WAIT_SEC
@@ -740,16 +819,22 @@ def restart_gemini_app_process(probe_conv_id: str = "") -> tuple[bool, str, floa
                 break
             time.sleep(APP_RESTART_POLL_SEC)
 
-    try:
-        subprocess.run(
-            ["open", "-g", "-j", "-a", "/Applications/Gemini.app"],
-            capture_output=True,
-            text=True,
-            timeout=APP_QUIT_CMD_TIMEOUT_SEC,
-        )
-    except Exception as exc:
-        elapsed = max(0.0, time.monotonic() - t0)
-        return False, f"启动失败({exc})", elapsed
+    if IS_WINDOWS:
+        l_code, l_data = run_helper_json(["launch-app"], timeout_sec=APP_QUIT_CMD_TIMEOUT_SEC)
+        if l_code != 0 or not l_data.get("ok"):
+            elapsed = max(0.0, time.monotonic() - t0)
+            return False, f"启动失败({l_data.get('error') or l_code})", elapsed
+    else:
+        try:
+            subprocess.run(
+                ["open", "-g", "-j", "-a", "/Applications/Gemini.app"],
+                capture_output=True,
+                text=True,
+                timeout=APP_QUIT_CMD_TIMEOUT_SEC,
+            )
+        except Exception as exc:
+            elapsed = max(0.0, time.monotonic() - t0)
+            return False, f"启动失败({exc})", elapsed
 
     launch_deadline = time.monotonic() + APP_LAUNCH_WAIT_SEC
     window_ready = False
@@ -862,9 +947,8 @@ def backup_composer_draft(draft_text: str) -> Path | None:
         ensure_state_dirs()
         ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup_path = STATE_DIR / f"draft-backup-{ts}-{os.getpid()}.txt"
-        fd = os.open(str(backup_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(draft_text)
+        backup_path.write_text(draft_text, encoding="utf-8")
+        restrict_file_permissions(backup_path)
         return backup_path
     except OSError:
         return None
@@ -1059,9 +1143,7 @@ def fair_lock(
             if _list_live_tickets(time.time()):
                 yield False
                 return
-            try:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not lock_file_nonblocking(lf):
                 yield False
                 return
             acquired_ts = time.time()
@@ -1071,10 +1153,7 @@ def fair_lock(
             finally:
                 _HELD_LOCK_DEPTH -= 1
                 hold_sec = max(0.0, time.time() - acquired_ts)
-                try:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
+                unlock_file(lf)
                 record_lock_hold(action=action, priority=priority, wait_sec=0.0, hold_sec=hold_sec)  # 依据: 非阻塞模式不排队等待，wait_sec 恒为 0
         return
 
@@ -1104,14 +1183,11 @@ def fair_lock(
                 live = _list_live_tickets(now_ts)
                 is_head = (not live) or (live[0].name == ticket_name) or (ticket_path not in live)
                 if is_head:
-                    try:
-                        fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if lock_file_nonblocking(lf):
                         acquired = True
                         acquired_ts = time.time()
                         wait_actual = max(0.0, acquired_ts - enqueue_ts)
                         break
-                    except BlockingIOError:
-                        pass
                 if deadline_ts is not None:
                     remaining = deadline_ts - time.time()
                     if remaining <= 0:
@@ -1126,10 +1202,7 @@ def fair_lock(
             finally:
                 _HELD_LOCK_DEPTH -= 1
                 hold_sec = max(0.0, time.time() - acquired_ts)
-                try:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
+                unlock_file(lf)
                 record_lock_hold(action=action, priority=priority, wait_sec=wait_actual, hold_sec=hold_sec)
     finally:
         try:
@@ -1141,14 +1214,12 @@ def fair_lock(
 def acquire_dispatch_lock(lf, deadline_ts: float) -> bool:
     """带截止时间的非阻塞轮询获取 dispatch.lock，超时返回 False，避免长期卡在 dispatching。"""
     while True:
-        try:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if lock_file_nonblocking(lf):
             return True
-        except BlockingIOError:
-            remaining = deadline_ts - time.time()
-            if remaining <= 0:
-                return False
-            time.sleep(min(LOCK_POLL_INTERVAL_SEC, remaining))
+        remaining = deadline_ts - time.time()
+        if remaining <= 0:
+            return False
+        time.sleep(min(LOCK_POLL_INTERVAL_SEC, remaining))
 
 
 def run_helper_json(args: list[str], timeout_sec: float | None = None) -> tuple[int, dict]:
@@ -1162,7 +1233,16 @@ def run_helper_json(args: list[str], timeout_sec: float | None = None) -> tuple[
     subcmd = args[0] if args else "helper"
     t0 = time.monotonic()
     try:
-        res = subprocess.run([str(helper)] + args, capture_output=True, text=True, timeout=effective_timeout)
+        res = subprocess.run(
+            build_exec_cmd(helper, args),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=effective_timeout,
+            **no_window_kwargs(),
+        )
     except subprocess.TimeoutExpired:
         elapsed = max(0.0, time.monotonic() - t0)
         record_helper_metric(subcmd=subcmd, duration_sec=elapsed, ok=False, timeout=True, code=13)
@@ -1808,15 +1888,7 @@ def dispatch_new_conversation_locked(
 
 
 def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return _compat_pid_alive(pid)
 
 
 def fmt_duration(sec: float) -> str:
@@ -1876,7 +1948,8 @@ def get_continue_check_interval_sec() -> float:
             return max(MIN_CONTINUE_CHECK_INTERVAL_SEC, float(raw))
         except ValueError:
             pass
-    return CONTINUE_CHECK_INTERVAL_SEC
+    # 依据: Windows UIA conv-status 实测 ~0.6s，默认 10s 轮询可快速放行 L2 确认卡又不压 CPU；macOS 维持 60s
+    return 10.0 if IS_WINDOWS else CONTINUE_CHECK_INTERVAL_SEC
 
 
 def get_conv_lost_threshold_sec() -> float:
@@ -1958,25 +2031,36 @@ def get_stop_lock_wait_sec() -> float:
 def _flock_with_wait(lf, wait_sec: float) -> bool:
     deadline = time.time() + wait_sec
     while True:
-        try:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if lock_file_nonblocking(lf):
             return True
-        except BlockingIOError:
-            if time.time() >= deadline:
-                return False
-            time.sleep(0.2)  # 依据: 派发一次持锁几十秒,0.2 秒探一次足够抢到释放空档又不占 CPU
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)  # 依据: 派发一次持锁几十秒,0.2 秒探一次足够抢到释放空档又不占 CPU
 
 
-def try_check_conv_status_nonblocking(conv_id: str, *, allow_tool: bool = False) -> tuple[bool, dict]:
+def try_check_conv_status_nonblocking(
+    conv_id: str,
+    *,
+    allow_tool: bool = False,
+    mount_dir: str = "",
+) -> tuple[bool, dict]:
     """高优排队获取 dispatch.lock 后轻量查询本件会话是否仍在进行中（仅读侧边栏/正文 stop_button）。"""
     ensure_state_dirs()
     with fair_lock("conv-status", LOCK_PRIORITY_HIGH, wait_sec=get_status_lock_wait_sec()) as locked:
         if not locked:
             return False, {"ok": True, "lock_busy": True}
         argv = ["conv-status", "--conv-id", conv_id]
+        if mount_dir:
+            argv.extend(["--mount-dir", mount_dir])
         if allow_tool:
             argv.append("--allow-tool-confirmation")
         code, data = run_helper_json(argv)
+        if IS_WINDOWS and allow_tool and isinstance(data, dict) and data.get("tool_card_text"):
+            verdict, reason = win_backend.classify_confirmation_card(str(data["tool_card_text"]), mount_dir)
+            if verdict != "allow_l2":
+                data["tool_allowed"] = "blocked_l3"
+                data["needs_attention"] = True
+                data["message"] = f"L3 blocked (py): {reason}"
     return (code == 0 and bool(data.get("ok"))), data
 
 
@@ -3136,7 +3220,11 @@ def cmd_run(args) -> int:
 
             if active_conv_id and now - last_continue_check_ts >= continue_check_sec:
                 last_continue_check_ts = now
-                chk_ok, chk_data = try_check_conv_status_nonblocking(active_conv_id, allow_tool=True)
+                chk_ok, chk_data = try_check_conv_status_nonblocking(
+                    active_conv_id,
+                    allow_tool=True,
+                    mount_dir=str(mount_dir) if IS_WINDOWS else "",
+                )
                 if should_attempt_auto_restart():
                     with fair_lock("app-restart", LOCK_PRIORITY_LOW, wait_sec=get_status_lock_wait_sec()) as r_locked:
                         if r_locked:
@@ -3204,7 +3292,7 @@ def cmd_run(args) -> int:
                         if no_progress_continue_count > 0:
                             no_progress_continue_count = 0
                     state["continue_count"] = continue_count
-                    if chk_data.get("tool_allowed"):
+                    if chk_data.get("tool_allowed") and chk_data.get("tool_allowed") != "blocked_l3":
                         eprint(f"[gemini-app-run] [{checked_iso}] 会话 {active_conv_id} 已允许工具 {chk_data['tool_allowed']}")
                         if no_progress_continue_count > 0:
                             no_progress_continue_count = 0
@@ -3419,9 +3507,13 @@ def cmd_run(args) -> int:
                                         eprint(f"错误（退出码 {exit_code}）：{reason}")
                                         return exit_code
                         else:
-                            final_chk_ok, final_chk_data = try_check_conv_status_nonblocking(active_conv_id, allow_tool=True)
+                            final_chk_ok, final_chk_data = try_check_conv_status_nonblocking(
+                                active_conv_id,
+                                allow_tool=True,
+                                mount_dir=str(mount_dir) if IS_WINDOWS else "",
+                            )
                             if final_chk_ok and final_chk_data.get("conv_found"):
-                                if final_chk_data.get("tool_allowed") or final_chk_data.get("in_progress"):
+                                if (final_chk_data.get("tool_allowed") and final_chk_data.get("tool_allowed") != "blocked_l3") or final_chk_data.get("in_progress"):
                                     no_progress_continue_count = 0
                                     state["no_progress_continue_count"] = no_progress_continue_count
                                     state["app_state"] = "working"
