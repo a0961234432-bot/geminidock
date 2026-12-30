@@ -15,12 +15,24 @@ import uuid
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from platform_compat import (
+    IS_WINDOWS,
+    build_exec_cmd,
+    default_state_dir,
+    detached_popen_kwargs,
+    merge_path_env,
+    pid_alive,
+)
+
 _DEFAULT_BIN = SCRIPT_DIR / "gemini-app-run"
 CLI_BIN = Path(
     os.environ.get("GEMINI_APP_RUN_BIN")
     or (str(_DEFAULT_BIN) if _DEFAULT_BIN.exists() else (shutil.which("gemini-app-run") or str(_DEFAULT_BIN)))
 )
-STATE_DIR = Path(os.environ.get("GEMINI_APP_RUN_STATE_DIR", "/tmp/gemini-app-run-state"))
+STATE_DIR = default_state_dir()
 
 _STANDARD_PATHS = [
     "/opt/homebrew/bin",
@@ -66,12 +78,10 @@ def _reap_detached_proc(proc: subprocess.Popen, out_path: Path | None = None) ->
 
 
 def _subprocess_env() -> dict[str, str]:
-    env = os.environ.copy()
-    cur = [p for p in env.get("PATH", "").split(":") if p]
-    for p in _STANDARD_PATHS:
-        if p not in cur:
-            cur.append(p)
-    env["PATH"] = ":".join(cur)
+    env = merge_path_env(os.environ.copy(), None if IS_WINDOWS else _STANDARD_PATHS)
+    if IS_WINDOWS:
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
 
 
@@ -215,17 +225,7 @@ def _read_text_safe(path_str: str) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+    return pid_alive(pid)
 
 
 def _resolve_timeout_minutes(args: dict) -> float:
@@ -290,7 +290,7 @@ def _run_dispatch(
     out_path = logs_dir / f"out-{stamp}.log"
     log_path = logs_dir / f"run-{stamp}.log"
 
-    cmd = [str(CLI_BIN), "--dir", project_dir, "--brief", str(brief_path), "--timeout", str(timeout)]
+    cmd = build_exec_cmd(CLI_BIN, ["--dir", project_dir, "--brief", str(brief_path), "--timeout", str(timeout)])
     if conv_id:
         cmd.extend(["--conv-id", conv_id])
     if (model or "").strip():
@@ -305,8 +305,10 @@ def _run_dispatch(
             stdout=out_file,
             stderr=log_file,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=_subprocess_env(),
-            start_new_session=True,
+            **detached_popen_kwargs(),
         )
     finally:
         out_file.close()
@@ -445,10 +447,20 @@ def _run_status(show_all: bool = False, task_id: str = "") -> dict:
             payload["model_tier"] = str(meta["model_tier"])
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
 
-    cmd = [str(CLI_BIN), "status"]
-    if show_all:
-        cmd.append("--all")
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=_subprocess_env())
+    cmd = build_exec_cmd(CLI_BIN, ["status"] + (["--all"] if show_all else []))
+    run_kwargs = {}
+    if IS_WINDOWS:
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_subprocess_env(),
+        **run_kwargs,
+    )
     text = (proc.stdout or proc.stderr or "").strip()
     return {
         "isError": proc.returncode != 0,
@@ -541,9 +553,20 @@ def _dispatch_worker(req: dict) -> None:
 
 
 def main() -> int:
+    if IS_WINDOWS:
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            reconf = getattr(stream, "reconfigure", None)
+            if callable(reconf):
+                try:
+                    reconf(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
     # 轻量并发处理 tools/call，确保长时 dispatch/followup 等待期间同一 stdio 连接上的 status/ping 立即响应
     with concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="mcp-worker") as pool:
-        for raw in sys.stdin:
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
             line = raw.strip()
             if not line:
                 continue

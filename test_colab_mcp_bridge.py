@@ -519,6 +519,7 @@ class TestColabMCPBridge(unittest.TestCase):
         finally:
             client.close()
 
+    @unittest.skipUnless(sys.platform != "win32", "POSIX bash dry-run test")
     def test_setup_colab_dry_run_scripts(self) -> None:
         for extra in (["--dry-run"], ["--headless-only", "--dry-run"], ["--uninstall", "--dry-run"]):
             proc = subprocess.run(

@@ -204,6 +204,7 @@ class McpServerTests(unittest.TestCase):
         env["GEMINI_APP_RUN_STATE_DIR"] = str(self.state_dir)
         env["TEST_STATE_DIR"] = str(self.state_dir)
         env["TEST_WORK_DIR"] = str(self.tmp)
+        env["PYTHONUTF8"] = "1"
 
         proc = subprocess.Popen(
             [sys.executable, str(mcp_script)],
@@ -211,6 +212,8 @@ class McpServerTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         try:
