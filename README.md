@@ -52,7 +52,7 @@ _零反代 · 零弹窗 · 原生 Swift `AXUIElement` · 并发非阻塞 stdio M
 **GeminiDock** 是 MIT 开源的本地子代理桥接工具。它不抓包、不反代、不提取 Cookie/Token，仅通过 macOS 官方辅助功能 API（`AXUIElement`）与预建的**复用会话池**，把独立编码、写测试、文档与仓内调研任务后台投递给本机已登录的 `/Applications/Gemini.app`，自动回收 `<项目>/.gemini-task/<id>/result.md` 并支持在同一对话内追问——全程不抢前台、不盖窗口、不动鼠标键盘与剪贴板。
 
 > [!IMPORTANT]
-> **平台限制**：核心功能强依赖 Google 官方 macOS 客户端 `/Applications/Gemini.app`，因此**仅支持 Apple Silicon（M1–M4+ `arm64`）与 macOS 15 (Sequoia)+**，不支持 Intel x86 Mac，暂不支持 Windows（Windows 用户可参考基于 Gemini 网页端的方案，如 [GemLatch](https://github.com/DicSeek/gemlatch)）。可选的 [Colab GPU 扩展](./docs/colab-mcp.md) 不依赖 `Gemini.app`，可在 Intel Mac / Linux 单独使用。
+> **平台支持**：macOS 核心模块强依赖 Google 官方 `/Applications/Gemini.app`，**支持 Apple Silicon（M1–M4+ `arm64`）与 macOS 15 (Sequoia)+**（不支持 Intel x86 Mac）。**Windows 11** 已新增实验性原生 UIA 后端（`--force-renderer-accessibility` + `win_helper.cs` + PowerShell 安装器，详见 [docs/windows.md](./docs/windows.md)；网页端方案也可参考 [GemLatch](https://github.com/DicSeek/gemlatch)）。可选的 [Colab GPU 扩展](./docs/colab-mcp.md) 不依赖 `Gemini.app`，可在 Intel Mac / Linux 单独使用。
 
 ---
 
@@ -241,7 +241,7 @@ bash install.sh && bash scripts/doctor.sh
 
 | 现象 / 退出码 | 根因 | 处理方式 |
 | :--- | :--- | :--- |
-| **非 Apple Silicon / macOS < 15** | 官方 `/Applications/Gemini.app` 仅支持 M 系列芯片与 macOS 15+ | Intel / Windows 无法跑核心模块；Windows 可看 [GemLatch](https://github.com/DicSeek/gemlatch)，Colab 扩展可单独使用 |
+| **非 Apple Silicon / macOS < 15** | 官方 `/Applications/Gemini.app` 仅支持 M 系列芯片与 macOS 15+ | Intel 无法跑 macOS 核心模块；Windows 11 请看 [docs/windows.md](./docs/windows.md)（或网页端 [GemLatch](https://github.com/DicSeek/gemlatch)），Colab 扩展可单独使用 |
 | **退出码 `10`** | 宿主或 `gemini-ax-helper` 缺少辅助功能授权，或升级后签名失效 | 跑 `bash scripts/doctor.sh` 确认宿主名，在「辅助功能」里先 **`-` 删除再 `+` 重加** |
 | **Gatekeeper 拦截弹窗** | 预编译副本带 `com.apple.quarantine` 隔离标记 | 装 `xcode-select --install` 后重跑 `bash install.sh` 本机编译消除 |
 | **退出码 `13`** | 目录未连接、槽位全忙达到重试上限、或手动关闭了 Gemini.app | 在 Gemini 设置添加父目录并跑 `geminidock prepare-pool --dir <父目录> --count 2` |
@@ -253,6 +253,7 @@ bash install.sh && bash scripts/doctor.sh
 ## 文档导航
 
 - **安装手册**：[docs/setup.md](./docs/setup.md) — Apple Silicon / macOS 15+、Gatekeeper、各宿主 TCC 权限矩阵与升级卸载
+- **Windows 11 指南**：[docs/windows.md](./docs/windows.md) — `--force-renderer-accessibility` UIA 后端、L2/L3 确认卡防护、多账号与 PowerShell 安装器
 - **宿主接入**：[docs/agents.md](./docs/agents.md) — Antigravity、Codex、Claude Code、Cursor 配置详情与派活技巧
 - **Colab GPU 扩展**：[docs/colab-mcp.md](./docs/colab-mcp.md) — 官方 `colab-mcp` 隔离部署、通用桥接层原理与合规边界
 - **联网与网关**：[docs/network-mcp.md](./docs/network-mcp.md) — `desktop-commander` 网关、17 工具 Schema 清洗与 v1.153+ 说明

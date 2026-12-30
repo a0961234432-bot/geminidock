@@ -52,7 +52,7 @@
 **GeminiDock** is an MIT-licensed local subagent bridge for **Antigravity**, **Codex (CLI & ChatGPT Desktop)**, **Claude Code**, **Cursor**, and **OpenClaw**. It never intercepts traffic, extracts cookies/tokens, or proxies third-party APIs — it strictly uses macOS Accessibility APIs (`AXUIElement`) with a pre-warmed **reusable conversation pool** to delegate coding, unit tests, documentation, and repo research to your locally signed-in `/Applications/Gemini.app` and collect `<project>/.gemini-task/<id>/result.md` without stealing focus or touching your clipboard.
 
 > [!IMPORTANT]
-> **Platform Requirements**: Because Google's official `/Applications/Gemini.app` is `arm64`-only on macOS 15+, the core bridge **requires Apple Silicon (M1–M4+) and macOS 15 (Sequoia)+**. Intel Macs and Windows are not supported for `Gemini.app` dispatch (Windows users can look at Gemini Web workflows like [GemLatch](https://github.com/DicSeek/gemlatch)). The optional [Colab GPU extension](./docs/colab-mcp.md) does not require `Gemini.app` and works on Intel Macs and Linux as well.
+> **Platform Requirements**: The macOS core bridge targets Apple Silicon (`M1–M4+`) on **macOS 15 (Sequoia)+** with `/Applications/Gemini.app` (Intel Macs are not supported). **Windows 11** is now supported via an experimental native UIA backend (`--force-renderer-accessibility` + `win_helper.cs` + PowerShell installers; see [docs/windows.md](./docs/windows.md), or web-based workflows like [GemLatch](https://github.com/DicSeek/gemlatch)). The optional [Colab GPU extension](./docs/colab-mcp.md) does not require `Gemini.app` and works on Intel Macs and Linux as well.
 
 ---
 
@@ -140,6 +140,7 @@ bash scripts/doctor.sh
 
 - [README.md](./README.md) — Simplified Chinese full guide (default, with risk notes, model split table & FAQ)
 - [docs/setup.md](./docs/setup.md) — macOS installation, Gatekeeper, TCC permission matrix & uninstall
+- [docs/windows.md](./docs/windows.md) — Windows 11 native UIA backend, L2/L3 safety guard, multi-account & PowerShell installers
 - [docs/agents.md](./docs/agents.md) — Antigravity, Codex, Claude Code & Cursor integration guide
 - [docs/colab-mcp.md](./docs/colab-mcp.md) — Google Colab GPU compute extension (`colab-mcp` + universal bridge)
 - [docs/network-mcp.md](./docs/network-mcp.md) — Web access, `desktop-commander` loopback gateway & Gemini v1.153+ notes
