@@ -1,4 +1,4 @@
-name: macOS CI
+name: CI
 
 on:
   push:
@@ -68,3 +68,74 @@ jobs:
         run: |
           /usr/bin/python3 -m unittest test_colab_mcp_bridge.py
           python3 -m unittest test_gemini_app_run.py test_mcp_server.py
+
+  verify-windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check PowerShell script syntax
+        shell: pwsh
+        run: |
+          $scripts = @("install.ps1", "uninstall.ps1", "scripts/setup-agent.ps1", "scripts/doctor.ps1")
+          foreach ($s in $scripts) {
+            $tokens = $null
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $s).Path, [ref]$tokens, [ref]$errs)
+            if ($errs -and $errs.Count -gt 0) {
+              throw "Parse error in $s`: $($errs | Out-String)"
+            }
+          }
+          Write-Host "PowerShell syntax OK"
+
+      - name: Compile Windows UIA helper (zero warnings)
+        shell: powershell
+        run: |
+          $fx = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+          & "$fx\csc.exe" /nologo /optimize /codepage:65001 /utf8output /warn:4 /warnaserror `
+            /r:"$fx\WPF\UIAutomationClient.dll" `
+            /r:"$fx\WPF\UIAutomationTypes.dll" `
+            /r:"$fx\WPF\WindowsBase.dll" `
+            /r:System.Web.Extensions.dll `
+            /out:gemini-win-helper.exe win_helper.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "csc.exe build OK"
+
+      - name: Test MCP stdio handshake on Windows Python
+        shell: pwsh
+        run: |
+          @'
+          import json, subprocess, sys
+          reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1.0"}}},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+          ]
+          p = subprocess.run([sys.executable, "mcp_server.py"], input="\n".join(json.dumps(r) for r in reqs) + "\n", text=True, encoding="utf-8", capture_output=True, timeout=15)
+          assert p.returncode == 0, p.stderr
+          resps = [json.loads(l) for l in p.stdout.strip().splitlines()]
+          assert [t["name"] for t in resps[1]["result"]["tools"]] == ["dispatch", "followup", "status"]
+          print("Windows MCP stdio handshake OK")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Dry-run Windows installer and setup scripts
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -AddPath -CreateShortcut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -DryRun -All
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-agent.ps1 -Agent all -DryRun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows unit test suite
+        run: |
+          python -m unittest test_platform_compat.py test_win_backend.py test_mcp_server.py test_colab_mcp_bridge.py
